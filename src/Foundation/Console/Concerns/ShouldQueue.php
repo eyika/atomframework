@@ -32,6 +32,32 @@ trait ShouldQueue
     }
 
     /**
+     * How many times this job may be attempted before the worker gives up on it.
+     *
+     * The framework backstop: once a job has been attempted this many times and still throws, the
+     * worker moves it to the failed-jobs table instead of re-burying it (see JobRunner::process()).
+     * Override in a job to raise or lower the cap; return <= 0 to retry forever (the pre-backstop
+     * behaviour, for a genuinely idempotent job that must not be dropped). Three mirrors the common
+     * default and keeps a non-idempotent job — a billable external call — from being re-run endlessly.
+     */
+    public function tries(): int
+    {
+        return 3;
+    }
+
+    /**
+     * Optional hook invoked once, after the job has exhausted its attempts and been dead-lettered.
+     *
+     * A no-op by default so existing jobs need no change; override to send an alert, release a
+     * reserved resource, etc. It is called OUTSIDE the retry loop and its own throw is swallowed by
+     * the worker, so it can never resurrect or re-bury the job.
+     */
+    public function failed(\Throwable $e): void
+    {
+        // no-op by default
+    }
+
+    /**
      * Build the queue on the application's CONFIGURED database connection.
      *
      * This used to hand-assemble `"mysql:dbname=…;host=…"` from `env()`, which was wrong twice

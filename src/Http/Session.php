@@ -39,7 +39,15 @@ class Session
 
     public function has(string $key)
     {
-        return array_key_exists($key, $_SESSION);
+        // $_SESSION is null until session_start() runs, and the constructor only registers the save
+        // handler — it never starts the session. Without this guard, array_key_exists() fatals with
+        // "Argument #2 must be of type array, null given" on ANY sessionless request. The path that
+        // made this visible is error rendering itself: ExceptionHandler::render() -> Response::back()
+        // -> Route::previous() -> Url::previous() -> Session::get('previous_url') -> has(), so an
+        // unrelated exception was masked by a hard 500 from the handler. Guarding has() also covers
+        // get()/unset()/forget(), which all route through it, so a sessionless read degrades to the
+        // default instead of fataling.
+        return isset($_SESSION) && is_array($_SESSION) && array_key_exists($key, $_SESSION);
     }
 
     public function set(string $key, mixed $value): void
