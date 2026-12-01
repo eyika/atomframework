@@ -22,6 +22,12 @@ use Throwable;
  */
 class JobRunner
 {
+    /**
+     * Attempt cap applied when the reserved payload is not a QueueInterface job (so it cannot be
+     * asked for its own tries()). A real job's cap comes from ShouldQueue::tries(); both default to 3.
+     */
+    private const DEFAULT_TRIES = 3;
+
     /** @var array<string, mixed> */
     private array $options;
 
@@ -131,9 +137,36 @@ class JobRunner
                 info('queue: reserved payload is not a QueueInterface job; skipping.');
             }
         } catch (Throwable $e) {
-            // Isolate the failure — bury for a later retry and keep the worker alive so the
-            // rest of the batch still drains. The app decides when to fail() after N attempts.
-            $delay = ($job_obj instanceof QueueInterface) ? $job_obj->getDelay() : 60;
+            // Isolate the failure and keep the worker alive so the rest of the batch still drains.
+            $this->handleFailure($queue, $job, $job_obj, $e);
+        }
+    }
+
+    /**
+     * Decide a failed job's fate: retry (bury) or give up (dead-letter).
+     *
+     * The framework backstop. Previously a throwing job was buried on every drain and nothing ever
+     * stopped re-selecting it, so "the app decides when to fail()" meant a job that always threw —
+     * including one whose own fail() threw — retried forever. `getNextJobAndReserve()` /
+     * `getNextBuriedJob()` increment and return `attempts`, which counts the CURRENT attempt, so once
+     * it reaches the job's `tries()` the worker moves the job to the failed-jobs table and deletes it
+     * from the live pipeline instead of re-burying — capping attempts at `tries()` (default 3) rather
+     * than letting them saturate the TINYINT column at 255 while re-billing a non-idempotent job each
+     * pass. The database copy + delete and the optional `failed()` hook are each best-effort and
+     * wrapped, so neither a failJob() error nor a throwing hook can revive the job or kill the loop.
+     *
+     * A job may opt out with `tries() <= 0`, restoring indefinite retry for a genuinely idempotent
+     * job that must never be dropped.
+     */
+    private function handleFailure(Job_Queue $queue, array $job, ?QueueInterface $job_obj, Throwable $e): void
+    {
+        $attempts = (int) ($job['attempts'] ?? 0);
+        $maxTries = ($job_obj instanceof QueueInterface) ? $job_obj->tries() : self::DEFAULT_TRIES;
+        $delay    = ($job_obj instanceof QueueInterface) ? $job_obj->getDelay() : 60;
+
+        $exhausted = $maxTries > 0 && $attempts >= $maxTries;
+
+        if (!$exhausted) {
             try {
                 $queue->buryJob($job, $delay);
             } catch (Throwable) {
@@ -142,8 +175,35 @@ class JobRunner
             logger()->error('queue: job failed, buried for retry: ' . $e->getMessage(), [
                 'exception' => get_class($e),
                 'job_id'    => $job['id'] ?? null,
+                'attempts'  => $attempts,
+                'max_tries' => $maxTries,
             ]);
+            return;
         }
+
+        // Attempts exhausted: dead-letter. Record it in the failed-jobs table, then remove it from
+        // the live pipeline so it can never be reserved again.
+        try {
+            $queue->failJob($job);
+            $queue->deleteJob($job);
+        } catch (Throwable) {
+            // best-effort: a failure to record/delete must not re-throw into the drain loop
+        }
+
+        if ($job_obj !== null && method_exists($job_obj, 'failed')) {
+            try {
+                $job_obj->failed($e);
+            } catch (Throwable) {
+                // the job's own failure hook must not resurrect or re-bury the job
+            }
+        }
+
+        logger()->error('queue: job dead-lettered after exhausting attempts: ' . $e->getMessage(), [
+            'exception' => get_class($e),
+            'job_id'    => $job['id'] ?? null,
+            'attempts'  => $attempts,
+            'max_tries' => $maxTries,
+        ]);
     }
 
     private function maxJobs(): int
