@@ -7,6 +7,13 @@ moving `dev-main` (and `dev`) branch — no semver tags yet. Entries reference t
 ## [Unreleased]
 
 ### Fixed
+- **A job created with `make:job` now actually runs.** The scaffold `use`d the `ShouldQueue` trait
+  but did not `implements QueueInterface`, and the worker only executes a reserved payload that is
+  `instanceof QueueInterface` — otherwise it logs *"reserved payload is not a QueueInterface job;
+  skipping"* and discards it. So a job generated as-scaffolded dispatched without error but was never
+  executed; only a job that had the interface added by hand ran. The stub now implements the
+  interface (the trait already supplies every method except `handle()`), so generated jobs run with
+  no change on your part. (`42254cc`)
 - **A throwing queue job is now dead-lettered after a fixed number of attempts instead of retrying
   forever.** `JobRunner` buried a job that threw and relied entirely on the application to give up,
   so a job that threw on every run — including one whose own failure handler threw — was re-buried
