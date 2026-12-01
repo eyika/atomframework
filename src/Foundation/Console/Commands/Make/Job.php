@@ -13,8 +13,9 @@ class Job extends BaseMake
 namespace App\Jobs;
 
 use Eyika\Atom\Framework\Foundation\Console\Concerns\ShouldQueue;
+use Eyika\Atom\Framework\Foundation\Console\Contracts\QueueInterface;
 
-class {{name}}
+class {{name}} implements QueueInterface
 {
     use ShouldQueue;
 

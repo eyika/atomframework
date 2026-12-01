@@ -13,6 +13,7 @@ use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Observer;
 use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Policy;
 use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Provider;
 use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Request;
+use Eyika\Atom\Framework\Foundation\Console\Contracts\QueueInterface;
 use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Resource;
 use Eyika\Atom\Framework\Foundation\Console\Commands\Make\Rule;
 use PHPUnit\Framework\TestCase;
@@ -76,5 +77,26 @@ class MakeScaffoldsTest extends TestCase
                 "$commandClass should render a declarable class ($fqcn)"
             );
         }
+    }
+
+    /**
+     * A generated job must `implements QueueInterface`, not merely `use ShouldQueue` — JobRunner only
+     * runs a reserved payload that is `instanceof QueueInterface`, so a trait-only job dispatched fine
+     * but was silently skipped at run time (logged "not a QueueInterface job; skipping"). The trait
+     * supplies every interface method except handle(), which the stub defines, so the class declares.
+     */
+    public function test_generated_job_is_runnable_by_the_worker(): void
+    {
+        $stub = $this->render(Job::class, 'ScafRunnableJob');
+
+        $file = sys_get_temp_dir() . '/atomtest_scaffold_' . uniqid('', true) . '.php';
+        file_put_contents($file, $stub);
+        $this->tmpFiles[] = $file;
+        require $file;
+
+        $this->assertTrue(
+            is_subclass_of('App\\Jobs\\ScafRunnableJob', QueueInterface::class),
+            'a scaffolded job must implement QueueInterface or the worker will skip it'
+        );
     }
 }
