@@ -7,6 +7,34 @@ moving `dev-main` (and `dev`) branch — no semver tags yet. Entries reference t
 ## [Unreleased]
 
 ### Fixed
+- **A throwing queue job is now dead-lettered after a fixed number of attempts instead of retrying
+  forever.** `JobRunner` buried a job that threw and relied entirely on the application to give up,
+  so a job that threw on every run — including one whose own failure handler threw — was re-buried
+  on every drain indefinitely: the `attempts` column (a `TINYINT UNSIGNED`) saturated at 255 and the
+  job kept being retried. A paid, non-idempotent job — an API call that threw *after* the external
+  call had already succeeded — was re-billed on every retry. Jobs now have a `tries()` limit
+  (default **3**, via `ShouldQueue`; return `<= 0` to opt out and retry indefinitely) and an optional
+  `failed(Throwable $e)` hook. Once a job reaches its `tries()`, the worker moves it to the
+  failed-jobs table and removes it from the live pipeline rather than re-burying it — capping
+  attempts at `tries()` and never re-running a non-idempotent job past its limit. The record-and-hook
+  steps are best-effort, so a throwing `failed()` hook can no longer resurrect the job. A job
+  scaffolded by `make:job` uses the `ShouldQueue` trait and so inherits the default `tries()`/
+  `failed()` with no change required; only a job implementing `QueueInterface` *without* that trait
+  must add a `tries()` method. (`31bf71d`)
+- **`Session::has()` no longer fatals on a request where no session was started.** It called
+  `array_key_exists($key, $_SESSION)`, but `$_SESSION` is null until `session_start()` runs and the
+  `Session` constructor only registers the save handler — it never starts the session. So any
+  sessionless request that reached `has()` (directly, or through `get()`/`unset()`/`forget()`, which
+  all route through it) fataled with *"array_key_exists(): Argument #2 must be of type array, null
+  given"*. The path that made it visible is error rendering itself: the exception handler calls
+  `Response::back()` → `Url::previous()` → `Session::get('previous_url')` → `has()`, so an unrelated
+  exception was replaced by a 500 *from the handler*. `has()` now null-guards the lookup, so
+  `Url::previous()` returns null on a sessionless request and `back()` degrades to the app host
+  instead of fataling. No application change is required. Relatedly, `FileSessionHandler::gc()`
+  evaluated `filemtime()` (and a bare `unlink()`) before its `is_file()` check, so a session file
+  that vanished mid-collection emitted *"filemtime(): stat failed"* / *"No such file or directory"*
+  warnings; it now checks `is_file()` first with a suppressed `unlink()` and returns the number of
+  files actually swept. (`31bf71d`)
 - **`where()` filters on an encrypted column now resolve — so login works for a model that
   encrypts `email`.** A model listing a column in `const encrypted` keeps a keyed-HMAC
   `<col>_hash` replica so the column stays queryable by value, and the builder rewrites an equality
