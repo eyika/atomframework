@@ -50,14 +50,30 @@ class FileSessionHandler implements SessionHandlerInterface, SessionIdInterface,
     public function gc($maxLifetime): int|false
     {
         $files = glob("{$this->savePath}/*");
+        if ($files === false) {
+            // glob() only fails on an unreadable directory; nothing was collected.
+            return 0;
+        }
 
+        $deleted = 0;
         foreach ($files as $file) {
-            if (filemtime($file) + $maxLifetime < time() && is_file($file)) {
-                unlink($file);
+            // is_file() FIRST, so filemtime() never runs on a path that no longer exists — a session
+            // file can vanish between glob() and here (a concurrent destroy(), or a parallel GC pass),
+            // and the old order called filemtime() before the is_file() check, emitting
+            // "filemtime(): stat failed". @unlink() then covers the remaining TOCTOU window between
+            // this check and the removal, where a bare unlink() emitted "No such file or directory" —
+            // the same hardening destroy() already applies.
+            if (is_file($file) && filemtime($file) + $maxLifetime < time()) {
+                if (@unlink($file)) {
+                    $deleted++;
+                }
             }
         }
 
-        return true;
+        // Return the count actually removed (the SessionHandlerInterface::gc contract), matching
+        // MysqlSessionHandler::gc. The previous bare `true` coerced to 1 regardless of how many —
+        // or how few — files were swept.
+        return $deleted;
     }
 
     public function read($sessionId): string

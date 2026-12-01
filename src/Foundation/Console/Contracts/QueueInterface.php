@@ -19,6 +19,17 @@ interface QueueInterface
 
     public function setQueue(Job_Queue $queue): void;
 
+    /**
+     * Maximum number of attempts before the worker dead-letters the job to the failed-jobs table.
+     *
+     * This is the framework's backstop against a job that throws on every run: without a cap, a
+     * throwing job is re-buried on every drain forever (saturating the TINYINT `attempts` column at
+     * 255), and a paid, non-idempotent job — a Claude-API call that threw AFTER the external call
+     * succeeded — was re-billed on every retry. The default is 3 (see ShouldQueue). Return <= 0 to
+     * opt OUT of the backstop and retry indefinitely.
+     */
+    public function tries(): int;
+
     public function init (): self;
 
     public function delay(int $delay): self;
